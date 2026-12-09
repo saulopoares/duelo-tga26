@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Duelo de Palpites TGA</title>
-<meta name="claude:search" content="Ferramenta para dois amigos fazerem e compararem palpites em todas as categorias do The Game Awards 2026. Uma arena 3D low-poly serrilhada, com um troféu dourado no centro, guarda cada palpite num cartucho, disco ou cartão de memória na estante do jogador. A votação acontece na tela de um console portátil retrô, com sons de 8 bits. Funciona como bolão ou tela de versus: os amigos trocam palpites por um código de save ou veem os votos um do outro ao vivo quando estão com a página aberta.">
+<meta name="claude:search" content="Ferramenta para dois amigos fazerem e compararem palpites em todas as categorias do The Game Awards 2026. Uma arena 3D low-poly serrilhada, com um troféu dourado no centro, guarda cada palpite num cartucho, disco ou cartão de memória na estante do jogador. A votação acontece na tela de um console portátil retrô, com sons de 8 bits. Funciona como bolão ou tela de versus: os amigos entram na mesma sala por um código para ver os votos um do outro ao vivo, ou trocam palpites por um código de save.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&family=VT323&display=swap" rel="stylesheet">
@@ -230,7 +230,7 @@ const fixPx=r=>r.querySelectorAll('.tab,.sub,.lbl,.btn,.verd,.duel b,.dvs,.k,.wh
 const clean=s=>String(s||'').toUpperCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^A-Z0-9]/g,'').slice(0,8);
 let seed=2026;const rnd=()=>(seed=seed*16807%2147483647)/2147483647;
 const CPU={name:'CPU',picks:CATS.map(c=>Math.floor(rnd()*c.o.length)),cpu:true};
-let S={name:'',picks:Array(N).fill(-1),rival:null,win:Array(N).fill(-1),snd:true,mus:false};
+let S={name:'',picks:Array(N).fill(-1),rival:null,win:Array(N).fill(-1),snd:true,mus:false,room:null,cid:''};
 const RV=()=>S.rival||CPU;
 const okPicks=p=>CATS.map((c,i)=>Array.isArray(p)&&Number.isInteger(p[i])&&p[i]>=0&&p[i]<c.o.length?p[i]:-1);
 function save(){try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}pushLive()}
@@ -240,6 +240,7 @@ function load(d){
   if(!o||typeof o!=='object')return;
   S.name=clean(o.name);S.picks=okPicks(o.picks);S.win=okPicks(o.win);S.snd=o.snd!==false;S.mus=!!o.mus;
   S.rival=o.rival&&clean(o.rival.name)?{name:clean(o.rival.name),picks:okPicks(o.rival.picks)}:null;
+  S.room=typeof o.room==='string'&&/^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(o.room)?o.room:null;S.cid=typeof o.cid==='string'&&/^[a-z0-9]{8,24}$/.test(o.cid)?o.cid:'';
 }
 const done=p=>p.filter(x=>x>=0).length;
 const nWin=()=>S.win.filter(x=>x>=0).length;
@@ -561,17 +562,33 @@ function initGL(){
 }
 
 
-/* ---------- modo ao vivo (room) ---------- */
-let ROOM,LIVE=[],livePeer=null;const HASLIVE=!!(window.claude&&window.claude.use);
-function pushLive(){if(ROOM&&S.name)ROOM.presence({app:'duelo26',code:code()}).catch(()=>{})}
+/* ---------- modo ao vivo: sala do claude.ai (room) ou sala por código (ntfy.sh) ---------- */
+let ROOM,LIVE=[],livePeer=null,lastPub='',ES=null,esOn=false,NP={},pubT=null,upT=null,retT=null,pendingRoom=null,hiNext=false;
+const HASLIVE=!!(window.claude&&window.claude.use),NTFY='https://ntfy.sh/',RAL='ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+function normRoom(s){const u=String(s||'').toUpperCase();const m=u.match(/SALA[^A-Z0-9]*([A-Z0-9]{4})-?([A-Z0-9]{4})/)||u.match(/^\s*([A-Z0-9]{4})-?([A-Z0-9]{4})\s*$/);return m?m[1]+'-'+m[2]:''}
+const topic=()=>'duelo-tga26-'+S.room.replace('-','').toLowerCase();
+const ago=t=>{const m=Math.round((Date.now()-t)/60000);return m<1?'agora':m<60?'há '+m+' min':'há '+Math.round(m/60)+' h'};
+function pushLive(force){
+  if(!S.name)return;
+  if(HASLIVE){if(ROOM)ROOM.presence({app:'duelo26',code:code()}).catch(()=>{});return}
+  if(!S.room||(!force&&code()===lastPub))return;
+  clearTimeout(pubT);
+  pubT=setTimeout(()=>{if(!S.room)return;lastPub=code();const m={v:1,id:S.cid,code:lastPub};if(hiNext){m.hi=1;hiNext=false}fetch(NTFY+topic(),{method:'POST',body:JSON.stringify(m)}).catch(()=>{lastPub=''})},force?60:600);
+}
 function liveText(){
-  if(ROOM===undefined)return'Procurando conexão ao vivo...';
-  if(!ROOM)return'Ao vivo indisponível neste acesso: só funciona para quem entrou com conta Claude e foi convidado na página. Use o código abaixo.';
-  if(!LIVE.length)return'Conectado. Ninguém mais na arena agora: quando o seu amigo abrir a página, os palpites dele chegam aqui sozinhos.';
-  return LIVE.map(o=>o.name+(o.peer===livePeer?' (duelando com você)':'')).join(', ')+' na arena agora.';
+  if(HASLIVE){
+    if(ROOM===undefined)return'Procurando conexão ao vivo...';
+    if(!ROOM)return'Ao vivo indisponível neste acesso: só funciona para quem entrou com conta Claude e foi convidado na página. Use o código abaixo.';
+    if(!LIVE.length)return'Conectado. Ninguém mais na arena agora: quando o seu amigo abrir a página, os palpites dele chegam aqui sozinhos.';
+    return LIVE.map(o=>o.name+(o.peer===livePeer?' (duelando com você)':'')).join(', ')+' na arena agora.';
+  }
+  if(!S.room)return'Crie uma sala e mande o convite para o seu amigo, ou digite o código da sala que ele mandou. Os votos de um aparecem na estante do outro na hora.';
+  if(!esOn)return'Conectando à sala '+S.room+'...';
+  if(!LIVE.length)return'Sala aberta. Esperando o seu amigo entrar pelo convite.';
+  return LIVE.map(o=>o.name+(o.peer===livePeer?' está duelando com você':' está na sala')+' (último voto '+ago(o.t)+')').join(' · ');
 }
 function liveUI(){
-  $('lvb').hidden=!(ROOM&&LIVE.some(o=>o.peer===livePeer));
+  $('lvb').hidden=!(LIVE.some(o=>o.peer===livePeer)&&(HASLIVE?!!ROOM:esOn));
   const el=$('livest');if(el)el.textContent=liveText();
 }
 function applyRival(r){
@@ -584,23 +601,66 @@ function applyRival(r){
   else{sfx('tick',7);toast(r.name+' ATUALIZOU OS PALPITES')}
   if(view==='vsl'||view==='vsd')render();else hud();
 }
+function softRender(){const f=document.activeElement,rc=$('rc'),rm=$('rmc');if(f&&(f===rc||f===rm))return;if((rc&&rc.value)||(rm&&rm.value))return;render()}
+function updateLive(o){
+  const had=LIVE.map(x=>x.peer).join();LIVE=o;
+  const r=o.find(x=>x.peer===livePeer)||o.find(x=>S.rival&&x.name===S.rival.name)||o[0];
+  if(r){livePeer=r.peer;applyRival(r)}
+  if(view==='card'&&had!==o.map(x=>x.peer).join())softRender();
+  liveUI();
+}
 function onLive(peers){
   const o=[];
   peers.forEach(p=>{if(p.isMe||p.kind!=='viewer'||!p.presence||p.presence.app!=='duelo26')return;const d=decode(p.presence.code);if(d&&!d.err)o.push({peer:p.peer,name:d.name,picks:d.picks})});
-  const had=LIVE.map(x=>x.peer).join();LIVE=o;
-  const r=o.find(x=>x.peer===livePeer)||o.find(x=>S.rival&&x.name===S.rival.name)||(!S.rival?o[0]:null);
-  if(r){livePeer=r.peer;applyRival(r)}
-  if(view==='card'&&had!==o.map(x=>x.peer).join()){const rc=$('rc');if(!rc||(!rc.value&&document.activeElement!==rc))render()}
-  liveUI();
+  updateLive(o);
 }
-async function goLive(){
-  let r=null;
-  try{if(window.claude&&window.claude.use)r=await window.claude.use('room')}catch(e){r=null}
-  ROOM=r||null;
-  if(ROOM){
-    pushLive();
-    ROOM.onPeers(ch=>onLive(ch.peers),()=>{ROOM=null;LIVE=[];liveUI()});
+function closeRoom(){if(ES){ES.close();ES=null}clearTimeout(upT);clearTimeout(retT);esOn=false;NP={};LIVE=[];livePeer=null;lastPub=''}
+function joinRoom(c,quiet){
+  c=normRoom(c);
+  if(!c){sfx('err');toast('CÓDIGO DE SALA INVÁLIDO: são 8 letras e números, tipo K7Q2-9XMB');return false}
+  closeRoom();S.room=c;save();
+  try{ES=new EventSource(NTFY+topic()+'/sse?since=12h')}catch(e){ES=null}
+  if(ES){
+    ES.onopen=()=>{esOn=true;liveUI()};
+    const mine=ES;
+    ES.onerror=()=>{esOn=false;liveUI();if(mine.readyState===2&&ES===mine){clearTimeout(retT);retT=setTimeout(()=>{if(ES===mine&&S.room===c)joinRoom(c,true)},15000)}};
+    ES.onmessage=e=>{
+      let m,b;try{m=JSON.parse(e.data);b=JSON.parse(m.message)}catch(_){return}
+      if(!m||m.event!=='message'||!b||b.v!==1||typeof b.id!=='string'||b.id===S.cid)return;
+      const d=decode(b.code);if(!d||d.err)return;
+      const id=b.id.slice(0,24),t=(+m.time||0)*1000;if(NP[id]&&NP[id].t>t)return;
+      NP[id]={peer:id,name:d.name,picks:d.picks,t};
+      if(b.hi&&Date.now()/1000-(+m.time||0)<120)pushLive(true);
+      clearTimeout(upT);upT=setTimeout(()=>updateLive(Object.values(NP)),250);
+    };
   }
+  hiNext=true;pushLive(true);
+  if(!quiet){sfx('fan');toast('VOCÊ ESTÁ NA SALA '+c)}
+  liveUI();return true;
+}
+function leaveRoom(){closeRoom();S.room=null;save();sfx('back');toast('VOCÊ SAIU DA SALA');liveUI()}
+function makeRoom(){const a=new Uint32Array(8);crypto.getRandomValues(a);let c='';a.forEach((v,i)=>{c+=RAL[v%RAL.length];if(i===3)c+='-'});return joinRoom(c)}
+const invite=()=>'Bora duelar nos palpites do The Game Awards 2026! Entra na minha sala ao vivo: '+location.origin+location.pathname+'#sala-'+S.room+'\nCódigo da sala: '+S.room;
+function roomHTML(){
+  if(HASLIVE)return`<p class="lbl">MODO AO VIVO</p><p class="note" id="livest">${esc(liveText())}</p>`+duels();
+  return'<p class="lbl">SALA AO VIVO</p>'+(S.room
+    ?`<div class="code">SALA ${esc(S.room)}</div><p class="note" id="livest">${esc(liveText())}</p><div class="pair"><button class="row btn" data-act="invite">COPIAR CONVITE</button><button class="row btn" data-act="leave">SAIR DA SALA</button></div>`
+    :`<p class="note" id="livest">${esc(liveText())}</p><button class="row btn" data-act="mkroom">CRIAR SALA</button><input id="rmc" maxlength="60" autocomplete="off" spellcheck="false" aria-label="Código da sala" placeholder="Código da sala, ex: K7Q2-9XMB"><button class="row btn" data-act="join">ENTRAR NA SALA</button>`)+duels();
+}
+const duels=()=>LIVE.filter(o=>o.peer!==livePeer).map(o=>`<button class="row btn" data-act="live" data-p="${esc(o.peer)}">DUELAR COM ${esc(o.name)}</button>`).join('');
+async function goLive(){
+  if(!HASLIVE){
+    const h=location.hash.match(/^#sala-([A-Za-z0-9]{4}-?[A-Za-z0-9]{4})$/);
+    if(h){pendingRoom=normRoom(h[1]);try{history.replaceState(null,'',location.pathname+location.search)}catch(e){}}
+    if(pendingRoom&&S.name){const c=pendingRoom;pendingRoom=null;joinRoom(c,c===S.room);if(view==='card')render()}
+    else if(S.room)joinRoom(S.room,true);
+    if(view==='name'&&pendingRoom)render();
+    setInterval(liveUI,30000);liveUI();return;
+  }
+  let r=null;
+  try{r=await window.claude.use('room')}catch(e){r=null}
+  ROOM=r||null;
+  if(ROOM){pushLive();ROOM.onPeers(ch=>onLive(ch.peers),()=>{ROOM=null;LIVE=[];liveUI()})}
   liveUI();
 }
 /* ---------- console (interface) ---------- */
@@ -621,7 +681,7 @@ function render(){
   let h='',b='',f='';const r=RV();
   if(view==='name'){
     h='<div class="sub"><span>NOVO JOGADOR</span><span>1P</span></div>';
-    b=`<p class="note">Bem-vindo à arena. Cada palpite seu vira um cartucho, um disco ou um cartão de memória e vai para a sua estante. Depois você troca o código com o seu amigo e vê quem manda melhor.</p><p class="lbl">SEU NOME (ATÉ 8 LETRAS)</p><input id="nm" maxlength="8" autocomplete="off" spellcheck="false" aria-label="Seu nome" value="${esc(S.name)}"><button class="row btn" data-act="go">COMEÇAR</button>`;
+    b=(pendingRoom?`<p class="lbl">CONVITE PARA A SALA ${esc(pendingRoom)}</p>`:'')+`<p class="note">Bem-vindo à arena. Cada palpite seu vira um cartucho, um disco ou um cartão de memória e vai para a sua estante. Depois você chama o seu amigo para uma sala ao vivo e vê quem manda melhor.</p><p class="lbl">SEU NOME (ATÉ 8 LETRAS)</p><input id="nm" maxlength="8" autocomplete="off" spellcheck="false" aria-label="Seu nome" value="${esc(S.name)}"><button class="row btn" data-act="go">COMEÇAR</button>`;
     f='<span>A: confirmar</span><span>Enter</span>';
   }else if(view==='cats'){
     const d=done(S.picks);
@@ -636,7 +696,7 @@ function render(){
   }else if(view==='vsl'){
     const nw=nWin();
     h=tabs()+`<div class="sub"><span class="c1">${esc(S.name||'P1')}</span><span>${nw?score(S.picks)+' x '+score(r.picks):agree()+'/'+N+' iguais'}</span><span class="c2">${esc(r.name)}</span></div>`;
-    b=(r.cpu?'<p class="note">Rival de treino: o CPU chutou palpites aleatórios. Cole o código do seu amigo na aba CARTÃO para o duelo valer.</p>':'')+(nw?`<p class="note">${nw} de ${N} vencedores marcados. Cada acerto vale 1 ponto.</p>`:'<p class="note">Depois da cerimônia, abra cada categoria e marque o vencedor oficial para contar os pontos.</p>')+
+    b=(r.cpu?'<p class="note">Rival de treino: o CPU chutou palpites aleatórios. Crie uma sala ou cole o código do seu amigo na aba CARTÃO para o duelo valer.</p>':'')+(nw?`<p class="note">${nw} de ${N} vencedores marcados. Cada acerto vale 1 ponto.</p>`:'<p class="note">Depois da cerimônia, abra cada categoria e marque o vencedor oficial para contar os pontos.</p>')+
       CATS.map((c,i)=>{const a=S.picks[i],z=r.picks[i],w=S.win[i],same=a>=0&&a===z;
         return`<button class="row vr" data-act="vsd" data-c="${i}"><span class="t"><span class="cn">${esc(c.n)}</span><span class="a">${a>=0?esc(c.o[a]):'—'}${w>=0&&a===w?' <em>+1</em>':''}</span><span class="b">${z>=0?esc(c.o[z]):'—'}${w>=0&&z===w?' <em>+1</em>':''}</span></span><b class="bd${same?' eq':''}">${same?'=':'X'}</b></button>`}).join('');
     f='<span>A: detalhes</span><span>L/R: abas</span>';
@@ -650,11 +710,9 @@ function render(){
     f='<span>A: marcar · B: voltar</span><span>&lt; &gt; categoria</span>';
   }else if(view==='card'){
     h=tabs()+`<div class="sub"><span>CARTÃO DE MEMÓRIA</span><span>${done(S.picks)}/${N}</span></div>`;
-    b=`<p class="lbl">SEU CÓDIGO</p><div class="code" id="mc">${esc(code())}</div>
+    b=roomHTML()+`<p class="lbl">SEU CÓDIGO</p><div class="code" id="mc">${esc(code())}</div>
       <div class="pair"><button class="row btn" data-act="copy">COPIAR</button><button class="row btn" data-act="copymsg">COPIAR MSG</button></div>
-      <p class="note">Mande para o seu amigo. Ele abre esta mesma página, faz os palpites dele e cola o seu código aqui embaixo. Você cola o dele.</p>
-      ${HASLIVE?`<p class="lbl">MODO AO VIVO</p><p class="note" id="livest">${esc(liveText())}</p>
-      ${LIVE.filter(o=>o.peer!==livePeer).map(o=>`<button class="row btn" data-act="live" data-p="${esc(o.peer)}">DUELAR COM ${esc(o.name)}</button>`).join('')}`:''}
+      <p class="note">Sem sala ao vivo? Mande este código para o seu amigo. Ele cola no campo abaixo, e você cola o dele. Também serve de backup dos seus palpites.</p>
       <p class="lbl">CÓDIGO DO RIVAL</p><textarea id="rc" spellcheck="false" aria-label="Código do rival" placeholder="Cole aqui o código T26-..."></textarea>
       <button class="row btn" data-act="loadr">CARREGAR RIVAL</button>
       <p class="note">Rival atual: ${esc(r.name)}${r.cpu?' (treino)':' · '+done(r.picks)+'/'+N+' palpites'}</p>
@@ -711,7 +769,8 @@ function useCode(me){
 function start(){
   const v=clean(($('nm')||{}).value);if(!v){sfx('err');toast('Digite um nome com letras ou números');return}
   const was=!!S.name;S.name=v;save();sfx('fan');tab=was?'card':'vote';view=was?'card':'cats';cur=was?0:firstOpen();
-  if(!was)toast('BOA SORTE, '+v+'! ESCOLHA UMA CATEGORIA');flick();render();
+  if(pendingRoom){const c=pendingRoom;pendingRoom=null;joinRoom(c)}else if(!was)toast('BOA SORTE, '+v+'! ESCOLHA UMA CATEGORIA');
+  if(!HASLIVE&&S.room)pushLive(true);flick();render();
 }
 function act(el){
   if(el.tagName==='TEXTAREA'||el.tagName==='INPUT'){el.focus();return}
@@ -732,6 +791,10 @@ function act(el){
   else if(a==='reset'){view='confirm';cur=1;sfx('err');render()}
   else if(a==='wipe'){S.picks=Array(N).fill(-1);S.win=Array(N).fill(-1);save();G&&G.fill(0,S.picks,false);sfx('back');toast('ESTANTE ZERADA');view='card';cur=0;render()}
   else if(a==='go')start();
+  else if(a==='mkroom'){if(makeRoom())render()}
+  else if(a==='join'){if(joinRoom(($('rmc')||{}).value))render()}
+  else if(a==='invite')copy(invite(),'CONVITE COPIADO! MANDE PARA O SEU AMIGO');
+  else if(a==='leave'){leaveRoom();render()}
   else if(a==='live'){const o=LIVE.find(x=>x.peer===el.dataset.p);if(o){livePeer=o.peer;applyRival(o);tab='vs';view='vsl';cur=0;G&&G.mode('vs');flick();render()}}
 }
 function move(d){if(!rows.length)return;cur=(cur+d+rows.length)%rows.length;sfx('move');paint(true)}
@@ -752,7 +815,7 @@ const KM={ArrowUp:'u',ArrowDown:'d',ArrowLeft:'l',ArrowRight:'r',Enter:'a',z:'a'
 function wire(){
   addEventListener('keydown',e=>{
     const t=e.target,typing=t&&(t.tagName==='INPUT'||t.tagName==='TEXTAREA');
-    if(typing){if(e.key==='Escape')t.blur();else if(e.key==='Enter'&&t.id==='nm'){e.preventDefault();start()}return}
+    if(typing){if(e.key==='Escape')t.blur();else if(e.key==='Enter'&&t.id==='nm'){e.preventDefault();start()}else if(e.key==='Enter'&&t.id==='rmc'){e.preventDefault();if(joinRoom(t.value))render()}return}
     if(e.metaKey||e.ctrlKey||e.altKey)return;
     const k=KM[e.key];if(!k)return;e.preventDefault();press(k);
   });
@@ -766,6 +829,7 @@ function wire(){
 }
 function boot(d){
   load(d);
+  if(!S.cid){try{const a=new Uint32Array(3);crypto.getRandomValues(a);S.cid=[...a].map(x=>x.toString(36)).join('').slice(0,16)}catch(e){S.cid=Math.random().toString(36).slice(2,14)}}
   try{G=initGL()}catch(e){G=null}
   if(!G){const n=document.createElement('p');n.className='nogl';n.textContent='Seu navegador não abriu o 3D, mas os palpites e o versus funcionam normalmente no console.';document.body.appendChild(n)}
   else G.onItem=(c,t)=>{if(view==='name')return;cat=c;if(t===0){tab='vote';view='noms';cur=Math.max(0,S.picks[c])}else{tab='vs';view='vsd';cur=Math.max(0,S.win[c])}G.mode(tab);sfx('ok');flick();render()};
