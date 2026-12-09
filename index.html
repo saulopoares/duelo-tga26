@@ -104,6 +104,7 @@ button{font:inherit;color:inherit}
 .verd.eq{color:var(--gold)}
 .lbl{font:12px/1.4 var(--px);color:var(--gold);margin:16px 4px 7px}
 .note{font-size:19px;line-height:1.12;color:var(--dim);margin:6px 4px 10px}
+.note.fresh{color:var(--p2l);border-left:3px solid var(--p2);padding-left:8px}
 .code{font:21px/1.15 var(--vt);color:var(--gold);background:#050a14;border:2px dashed #3a4a6b;padding:10px;margin:0 4px;word-break:break-all;user-select:all;-webkit-user-select:all}
 .btn{justify-content:center;text-align:center;font:12px/1.4 var(--px);padding:12px 10px 12px 22px;margin-top:8px;border:2px solid #3a4a6b;min-height:46px}
 .row.btn.on{border-color:#140e02}
@@ -239,7 +240,7 @@ function load(d){
   if(d&&Array.isArray(d.picks))o=d;
   if(!o||typeof o!=='object')return;
   S.name=clean(o.name);S.picks=okPicks(o.picks);S.win=okPicks(o.win);S.snd=o.snd!==false;S.mus=!!o.mus;
-  S.rival=o.rival&&clean(o.rival.name)?{name:clean(o.rival.name),picks:okPicks(o.rival.picks)}:null;
+  S.rival=o.rival&&clean(o.rival.name)?{name:clean(o.rival.name),picks:okPicks(o.rival.picks),t:typeof o.rival.t==='number'&&o.rival.t>0?Math.min(o.rival.t,Date.now()):0}:null;
   S.room=typeof o.room==='string'&&/^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(o.room)?o.room:null;S.cid=typeof o.cid==='string'&&/^[a-z0-9]{8,24}$/.test(o.cid)?o.cid:'';
 }
 const done=p=>p.filter(x=>x>=0).length;
@@ -567,7 +568,7 @@ let ROOM,LIVE=[],livePeer=null,lastPub='',ES=null,esOn=false,NP={},pubT=null,upT
 const HASLIVE=!!(window.claude&&window.claude.use),NTFY='https://ntfy.sh/',RAL='ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 function normRoom(s){const u=String(s||'').toUpperCase();const m=u.match(/SALA[^A-Z0-9]*([A-Z0-9]{4})-?([A-Z0-9]{4})/)||u.match(/^\s*([A-Z0-9]{4})-?([A-Z0-9]{4})\s*$/);return m?m[1]+'-'+m[2]:''}
 const topic=()=>'duelo-tga26-'+S.room.replace('-','').toLowerCase();
-const ago=t=>{const m=Math.round((Date.now()-t)/60000);return m<1?'agora':m<60?'há '+m+' min':'há '+Math.round(m/60)+' h'};
+const ago=t=>{const m=Math.round((Date.now()-t)/60000);return m<1?'agora':m<60?'há '+m+' min':m<1440?'há '+Math.round(m/60)+' h':'há '+Math.floor(m/1440)+(m<2880?' dia':' dias')};
 function pushLive(force){
   if(!S.name)return;
   if(HASLIVE){if(ROOM)ROOM.presence({app:'duelo26',code:code()}).catch(()=>{});return}
@@ -587,15 +588,27 @@ function liveText(){
   if(!LIVE.length)return'Sala aberta. Esperando o seu amigo entrar pelo convite.';
   return LIVE.map(o=>o.name+(o.peer===livePeer?' está duelando com você':' está na sala')+' (último voto '+ago(o.t)+')').join(' · ');
 }
+function rivalAge(){
+  const r=S.rival;if(!r)return'';
+  if(HASLIVE&&ROOM&&LIVE.some(o=>o.peer===livePeer&&o.name===r.name))return r.name+' está na arena agora: cada voto chega na hora.';
+  const a=r.t?'Palpites de '+r.name+' recebidos '+ago(r.t)+'.':'Palpites de '+r.name+' recebidos antes desta atualização.';
+  if(HASLIVE)return a+' Eles se atualizam quando vocês dois estiverem com a página aberta.';
+  if(S.room&&esOn)return a+' A sala está conectada: o que '+r.name+' votar agora chega na hora.';
+  if(S.room)return a+' Reconectando à sala...';
+  return a+' Para atualizar, entrem na mesma sala ou cole o código mais recente de '+r.name+' na aba CARTÃO.';
+}
 function liveUI(){
   $('lvb').hidden=!(LIVE.some(o=>o.peer===livePeer)&&(HASLIVE?!!ROOM:esOn));
   const el=$('livest');if(el)el.textContent=liveText();
+  const ra=$('rvt');if(ra)ra.textContent=rivalAge();
+  const rc=$('rva');if(rc)rc.textContent=S.rival&&S.rival.t?' · recebidos '+ago(S.rival.t):'';
 }
 function applyRival(r){
-  const old=S.rival;
-  if(old&&old.name===r.name&&old.picks.every((p,i)=>p===r.picks[i]))return;
+  const old=S.rival,rt=Math.min(r.t||Date.now(),Date.now());
+  if(old&&old.name===r.name&&old.t&&rt<old.t-120000)return;
+  if(old&&old.name===r.name&&old.picks.every((p,i)=>p===r.picks[i])){if(rt>(old.t||0)){old.t=rt;save();liveUI()}return}
   const fresh=!old||old.name!==r.name,ch=old?r.picks.map((p,i)=>p!==old.picks[i]?i:-1).filter(i=>i>=0):[];
-  S.rival={name:r.name,picks:r.picks};save();G&&G.fill(1,r.picks,true);
+  S.rival={name:r.name,picks:r.picks,t:rt};save();G&&G.fill(1,r.picks,true);
   if(fresh){sfx('fan');toast(r.name+' ENTROU AO VIVO NA ARENA!')}
   else if(ch.length===1){sfx('tick',4);toast(r.name+' GRAVOU UM PALPITE: '+CATS[ch[0]].s)}
   else{sfx('tick',7);toast(r.name+' ATUALIZOU OS PALPITES')}
@@ -611,7 +624,7 @@ function updateLive(o){
 }
 function onLive(peers){
   const o=[];
-  peers.forEach(p=>{if(p.isMe||p.kind!=='viewer'||!p.presence||p.presence.app!=='duelo26')return;const d=decode(p.presence.code);if(d&&!d.err)o.push({peer:p.peer,name:d.name,picks:d.picks})});
+  peers.forEach(p=>{if(p.isMe||p.kind!=='viewer'||!p.presence||p.presence.app!=='duelo26')return;const d=decode(p.presence.code);if(d&&!d.err)o.push({peer:p.peer,name:d.name,picks:d.picks,t:Date.now()})});
   updateLive(o);
 }
 function closeRoom(){if(ES){ES.close();ES=null}clearTimeout(upT);clearTimeout(retT);esOn=false;NP={};LIVE=[];livePeer=null;lastPub=''}
@@ -661,7 +674,7 @@ async function goLive(){
   try{r=await window.claude.use('room')}catch(e){r=null}
   ROOM=r||null;
   if(ROOM){pushLive();ROOM.onPeers(ch=>onLive(ch.peers),()=>{ROOM=null;LIVE=[];liveUI()})}
-  liveUI();
+  setInterval(liveUI,30000);liveUI();
 }
 /* ---------- console (interface) ---------- */
 let G=null,tab='vote',view='cats',cat=0,cur=0,rows=[];
@@ -696,7 +709,7 @@ function render(){
   }else if(view==='vsl'){
     const nw=nWin();
     h=tabs()+`<div class="sub"><span class="c1">${esc(S.name||'P1')}</span><span>${nw?score(S.picks)+' x '+score(r.picks):agree()+'/'+N+' iguais'}</span><span class="c2">${esc(r.name)}</span></div>`;
-    b=(r.cpu?'<p class="note">Rival de treino: o CPU chutou palpites aleatórios. Crie uma sala ou cole o código do seu amigo na aba CARTÃO para o duelo valer.</p>':'')+(nw?`<p class="note">${nw} de ${N} vencedores marcados. Cada acerto vale 1 ponto.</p>`:'<p class="note">Depois da cerimônia, abra cada categoria e marque o vencedor oficial para contar os pontos.</p>')+
+    b=(r.cpu?'<p class="note">Rival de treino: o CPU chutou palpites aleatórios. Crie uma sala ou cole o código do seu amigo na aba CARTÃO para o duelo valer.</p>':`<p class="note fresh" id="rvt">${esc(rivalAge())}</p>`)+(nw?`<p class="note">${nw} de ${N} vencedores marcados. Cada acerto vale 1 ponto.</p>`:'<p class="note">Depois da cerimônia, abra cada categoria e marque o vencedor oficial para contar os pontos.</p>')+
       CATS.map((c,i)=>{const a=S.picks[i],z=r.picks[i],w=S.win[i],same=a>=0&&a===z;
         return`<button class="row vr" data-act="vsd" data-c="${i}"><span class="t"><span class="cn">${esc(c.n)}</span><span class="a">${a>=0?esc(c.o[a]):'—'}${w>=0&&a===w?' <em>+1</em>':''}</span><span class="b">${z>=0?esc(c.o[z]):'—'}${w>=0&&z===w?' <em>+1</em>':''}</span></span><b class="bd${same?' eq':''}">${same?'=':'X'}</b></button>`}).join('');
     f='<span>A: detalhes</span><span>L/R: abas</span>';
@@ -715,7 +728,7 @@ function render(){
       <p class="note">Sem sala ao vivo? Mande este código para o seu amigo. Ele cola no campo abaixo, e você cola o dele. Também serve de backup dos seus palpites.</p>
       <p class="lbl">CÓDIGO DO RIVAL</p><textarea id="rc" spellcheck="false" aria-label="Código do rival" placeholder="Cole aqui o código T26-..."></textarea>
       <button class="row btn" data-act="loadr">CARREGAR RIVAL</button>
-      <p class="note">Rival atual: ${esc(r.name)}${r.cpu?' (treino)':' · '+done(r.picks)+'/'+N+' palpites'}</p>
+      <p class="note">Rival atual: ${esc(r.name)}${r.cpu?' (treino)':' · '+done(r.picks)+'/'+N+' palpites'}<span id="rva">${!r.cpu&&r.t?' · recebidos '+esc(ago(r.t)):''}</span></p>
       ${S.rival?'<button class="row btn" data-act="cpu">VOLTAR PARA O CPU</button>':''}
       <button class="row btn" data-act="loadme">RESTAURAR MEUS PALPITES DO CÓDIGO</button>
       <p class="lbl">OPÇÕES</p>
@@ -764,7 +777,7 @@ function useCode(me){
   if(!d){sfx('err');toast('CÓDIGO INVÁLIDO: cole o texto que começa com T26-');return}
   if(d.err){sfx('err');toast('CÓDIGO CORROMPIDO: confira se copiou inteiro');return}
   if(me){S.picks=d.picks;S.name=d.name;save();G&&G.fill(0,S.picks,true);sfx('fan');toast('PALPITES RESTAURADOS DO CARTÃO!');render();return}
-  S.rival=d;save();G&&G.fill(1,d.picks,true);sfx('fan');toast(d.name+' ENTROU NA ARENA!');tab='vs';view='vsl';cur=0;G&&G.mode('vs');flick();render();
+  S.rival={name:d.name,picks:d.picks,t:Date.now()};save();G&&G.fill(1,d.picks,true);sfx('fan');toast(d.name+' ENTROU NA ARENA!');tab='vs';view='vsl';cur=0;G&&G.mode('vs');flick();render();
 }
 function start(){
   const v=clean(($('nm')||{}).value);if(!v){sfx('err');toast('Digite um nome com letras ou números');return}
